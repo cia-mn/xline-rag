@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net/http"
 	"os"
 )
@@ -14,6 +13,12 @@ type Client struct {
 	APIKey          string
 	EmbeddingModel  string
 	CompletionModel string
+}
+
+type IntentAnalysis struct {
+	SemanticQuery string `json:"semantic_query"`
+	SQLFilters    string `json:"sql_filters"`
+	Category      string `json:"category"`
 }
 
 func NewClient() *Client {
@@ -93,10 +98,8 @@ func (c *Client) GetEmbedding(text string) ([]float32, error) {
 }
 
 type CompletionRequest struct {
-	Model string `json:"model"`
-	Input struct {
-		Messages []Message `json:"messages"`
-	} `json:"input"`
+	Model    string    `json:"model"`
+	Messages []Message `json:"messages"`
 }
 
 type Message struct {
@@ -105,22 +108,21 @@ type Message struct {
 }
 
 type CompletionResponse struct {
-	Output struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	} `json:"output"`
-	RequestID string `json:"request_id"`
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	RequestID string `json:"id"`
 }
 
 func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error) {
 	reqBody := CompletionRequest{
 		Model: c.CompletionModel,
 	}
-	reqBody.Input.Messages = []Message{
-		{Role: "user", Content: systemPrompt + "\n\n" + userPrompt},
+	reqBody.Messages = []Message{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: userPrompt},
 	}
 
 	jsonData, err := json.Marshal(reqBody)
@@ -128,11 +130,9 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 		return "", err
 	}
 
-	fmt.Printf("DEBUG: Completion Request URL: %s\n", "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/text-generation/generation")
 	fmt.Printf("DEBUG: Completion Request JSON: %s\n", string(jsonData))
 
-	// Endpoint for qwen-mt-lite
-	req, err := http.NewRequest("POST", "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/text-generation/generation", bytes.NewBuffer(jsonData))
+	req, err := http.NewRequest("POST", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return "", err
 	}
@@ -147,9 +147,9 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 	}
 	defer resp.Body.Close()
 
-	body, _ := ioutil.ReadAll(resp.Body)
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Printf("DEBUG: Completion Response JSON: %s\n", string(body))
 	fmt.Printf("DEBUG: Completion Response Status: %d\n", resp.StatusCode)
-	fmt.Printf("DEBUG: Completion Response Body: %s\n", string(body))
 
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("qwen completion error: %s", string(body))
@@ -160,9 +160,57 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 		return "", err
 	}
 
-	if len(res.Output.Choices) == 0 {
+	if len(res.Choices) == 0 {
 		return "", fmt.Errorf("no completion choices returned")
 	}
 
-	return res.Output.Choices[0].Message.Content, nil
+	return res.Choices[0].Message.Content, nil
+}
+
+func (c *Client) AnalyzeIntent(query string) (*IntentAnalysis, error) {
+	systemPrompt := `You are a search intent analyzer for a retail catalog. Your goal is to extract semantic search terms and PostgreSQL filters from a user query. 
+The catalog stores metadata in a JSONB column named 'metadata'. 
+Common fields in 'metadata' include 'price' (numeric), 'brand' (text), 'category' (text), 'color' (text).
+
+Output strictly a JSON object with:
+- semantic_query: The core product/topic terms for vector search (e.g., "noise cancelling headphones").
+- sql_filters: A valid PostgreSQL WHERE clause fragment using metadata->> and type casting. 
+  Example: (metadata->>'price')::numeric < 2500
+  Use empty string if no filters are needed.
+- category: A general category name.
+
+Rules:
+- If a numerical condition is mentioned (e.g. "under 2500", "price > 100", "less than 50"), you MUST extract it as a PostgreSQL filter like (metadata->>'price')::numeric < 2500.
+- If a specific brand or distinct attribute is explicitly in the query, add it to sql_filters.
+- IMPORTANT: Use EMPTY string for sql_filters if NO specific constraints are explicitly mentioned.
+- NEVER assume a brand or category if it's not in the query.
+- Example Query: "phones less than 500" -> {"semantic_query": "phones", "sql_filters": "(metadata->>'price')::numeric < 500", "category": "electronics"}`
+
+	userPrompt := fmt.Sprintf("Query: %s", query)
+
+	response, err := c.ChatCompletion(systemPrompt, userPrompt)
+	if err != nil {
+		return nil, err
+	}
+
+	// Clean markdown formatting if present
+	if len(response) > 7 && response[:7] == "```json" {
+		response = response[7:]
+		if len(response) > 3 && response[len(response)-3:] == "```" {
+			response = response[:len(response)-3]
+		}
+	} else if len(response) > 3 && response[:3] == "```" {
+		response = response[3:]
+		if len(response) > 3 && response[len(response)-3:] == "```" {
+			response = response[:len(response)-3]
+		}
+	}
+
+	var analysis IntentAnalysis
+	if err := json.Unmarshal([]byte(response), &analysis); err != nil {
+		fmt.Printf("DEBUG: Failed to parse IntentAnalysis JSON: %s\n", response)
+		return nil, fmt.Errorf("failed to parse intent analysis: %v", err)
+	}
+
+	return &analysis, nil
 }

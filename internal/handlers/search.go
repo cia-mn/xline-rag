@@ -76,19 +76,30 @@ func (h *SearchHandler) Search(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "query is required"})
 	}
 
-	// 1. Get embedding for the query
-	queryEmbedding, err := h.QwenClient.GetEmbedding(req.Query)
-	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to get query embedding: %v", err)})
-	}
-
 	tenantID, _ := c.Get("tenant_id").(string)
 	if tenantID == "" {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized: tenant_id missing"})
 	}
 
-	// 2. Perform vector search
-	results, err := db.SearchDocuments(tenantID, queryEmbedding, 5)
+	// 1. Analyze user intent
+	analysis, err := h.QwenClient.AnalyzeIntent(req.Query)
+	if err != nil {
+		fmt.Printf("DEBUG: Intent Analysis failed: %v. Falling back to simple vector search.\n", err)
+		analysis = &qwen.IntentAnalysis{
+			SemanticQuery: req.Query,
+			SQLFilters:    "",
+		}
+	}
+	fmt.Printf("DEBUG: Intent Analysis: SemanticQuery='%s', SQLFilters='%s', Category='%s'\n", analysis.SemanticQuery, analysis.SQLFilters, analysis.Category)
+
+	// 2. Get embedding for the semantic query
+	queryEmbedding, err := h.QwenClient.GetEmbedding(analysis.SemanticQuery)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to get query embedding: %v", err)})
+	}
+
+	// 3. Perform hybrid search
+	results, err := db.HybridSearch(tenantID, queryEmbedding, analysis.SQLFilters, 5)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to search documents: %v", err)})
 	}
@@ -109,21 +120,24 @@ func (h *SearchHandler) Search(c echo.Context) error {
 		}
 
 		relevantCount++
-		contextText += fmt.Sprintf("[%d] Content: %s\nMetadata: %s\n", relevantCount, res.Content, string(res.Metadata))
+		contextText += fmt.Sprintf("--- PRODUCT %d ---\nContent: %s\nMetadata: %s\n", relevantCount, res.Content, string(res.Metadata))
 	}
 
 	// 4. Get response from Qwen-mt-lite with extreme relevance check
 	systemPrompt := `You are an expert product support assistant.
+Your goal is to answer the user's question based ONLY on the provided context.
+
 INSTRUCTIONS:
-- You will be provided with a context containing product information.
-- If the context is empty or does NOT contain products that answer the user's specific request (e.g., they ask for "milk" but the context is empty or only has "electronics"), you MUST say: "I'm sorry, I couldn't find any [item requested] in our catalog."
-- DO NOT use your internal knowledge to suggest products not in the context.
-- Pay attention to numerical details (price, specs) in the metadata.`
+1. If the context contains products that answer the user's question, provide a helpful and detailed response.
+2. Mention specific details from the Metadata (price, brand, specs, etc.) when relevant.
+3. If NO products are listed in the context, or if the context only contains "NO RELEVANT PRODUCTS FOUND", you MUST say: "I'm sorry, I couldn't find any [item requested] in our catalog."
+4. DO NOT use your internal knowledge about products. Stick to the provided Context.
+5. If multiple products are relevant, summarize them briefly.`
 
 	if relevantCount == 0 {
 		contextText = "NO RELEVANT PRODUCTS FOUND."
 	}
-	userPrompt := fmt.Sprintf("Context:\n%s\n\nQuestion: %s", contextText, req.Query)
+	userPrompt := fmt.Sprintf("## CONTEXT\n%s\n\n## USER QUESTION\n%s", contextText, req.Query)
 
 	answer, err := h.QwenClient.ChatCompletion(systemPrompt, userPrompt)
 	if err != nil {

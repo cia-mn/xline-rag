@@ -122,3 +122,35 @@ func SearchDocuments(tenantID string, queryEmbedding []float32, limit int) ([]Se
 	}
 	return results, nil
 }
+
+// HybridSearch performs a vector similarity search combined with dynamic SQL filters
+func HybridSearch(tenantID string, queryEmbedding []float32, sqlFilter string, limit int) ([]SearchResult, error) {
+	baseQuery := `
+		SELECT content, metadata, (embedding <=> $2) as score
+		FROM documents 
+		WHERE tenant_id = $1`
+
+	if sqlFilter != "" {
+		baseQuery += " AND (" + sqlFilter + ")"
+	}
+
+	baseQuery += `
+		ORDER BY embedding <=> $2 
+		LIMIT $3`
+
+	rows, err := DB.Query(baseQuery, tenantID, pgvector.NewVector(queryEmbedding), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []SearchResult
+	for rows.Next() {
+		var res SearchResult
+		if err := rows.Scan(&res.Content, &res.Metadata, &res.Score); err != nil {
+			return nil, err
+		}
+		results = append(results, res)
+	}
+	return results, nil
+}
