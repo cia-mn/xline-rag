@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net/http"
 	"os"
@@ -56,7 +57,10 @@ func (c *Client) GetEmbedding(text string) ([]float32, error) {
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding", bytes.NewBuffer(jsonData))
+	fmt.Printf("DEBUG: Embedding Request URL: %s\n", "https://dashscope-intl.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding")
+	fmt.Printf("DEBUG: Embedding Request JSON: %s\n", string(jsonData))
+
+	req, err := http.NewRequest("POST", "https://dashscope-intl.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +75,7 @@ func (c *Client) GetEmbedding(text string) ([]float32, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := ioutil.ReadAll(resp.Body)
+	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("qwen embedding error: %s", string(body))
 	}
@@ -114,8 +118,7 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 		Model: c.CompletionModel,
 	}
 	reqBody.Input.Messages = []Message{
-		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: userPrompt},
+		{Role: "user", Content: systemPrompt + "\n\n" + userPrompt},
 	}
 
 	jsonData, err := json.Marshal(reqBody)
@@ -123,9 +126,11 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 		return "", err
 	}
 
-	// Endpoint for qwen-mt-lite might differ based on model family,
-	// usually DashScope completion endpoint is:
-	req, err := http.NewRequest("POST", "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation", bytes.NewBuffer(jsonData))
+	fmt.Printf("DEBUG: Completion Request URL: %s\n", "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/text-generation/generation")
+	fmt.Printf("DEBUG: Completion Request JSON: %s\n", string(jsonData))
+
+	// Endpoint for qwen-mt-lite
+	req, err := http.NewRequest("POST", "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/text-generation/generation", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return "", err
 	}

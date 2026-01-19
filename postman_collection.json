@@ -1,0 +1,75 @@
+{
+	"info": {
+		"_postman_id": "8b2a3d4f-5e6a-4b7c-8d9e-1f2a3b4c5d6e",
+		"name": "X-Line Search API",
+		"description": "Collection for testing the X-Line Search API with Qwen AI and pgvector.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "Ingest Document",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"content\": \"Golang is a statically typed, compiled programming language designed at Google by Robert Griesemer, Rob Pike, and Ken Thompson.\"\n}"
+				},
+				"url": {
+					"raw": "http://localhost:8080/v1/ingest",
+					"protocol": "http",
+					"host": [
+						"localhost"
+					],
+					"port": "8080",
+					"path": [
+						"v1",
+						"ingest"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "Search Documents",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"query\": \"Who designed Golang?\"\n}"
+				},
+				"url": {
+					"raw": "http://localhost:8080/v1/search",
+					"protocol": "http",
+					"host": [
+						"localhost"
+					],
+					"port": "8080",
+					"path": [
+						"v1",
+						"search"
+					]
+				}
+			},
+			"response": []
+		}
+	],
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		}
+	]
+}

@@ -45,11 +45,18 @@ func InitDB() {
 		CREATE TABLE IF NOT EXISTS documents (
 			id SERIAL PRIMARY KEY,
 			content TEXT NOT NULL,
-			embedding vector(1536)
+			embedding vector(1024)
 		)
 	`)
 	if err != nil {
 		log.Fatal("Failed to create documents table:", err)
+	}
+
+	// Migrating existing table if dimensions mismatch
+	_, err = DB.Exec("ALTER TABLE documents ALTER COLUMN embedding TYPE vector(1024)")
+	if err != nil {
+		// If it fails, it might be because the column doesn't exist yet or already correct
+		fmt.Printf("Note: ALTER TABLE skipped or failed (likely already correct or first run): %v\n", err)
 	}
 }
 
