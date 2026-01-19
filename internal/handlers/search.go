@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"x-line-search-api/internal/db"
 	"x-line-search-api/internal/qwen"
+	"x-line-search-api/internal/translate"
 
 	"github.com/labstack/echo/v4"
 )
 
 type SearchHandler struct {
-	QwenClient *qwen.Client
+	QwenClient      *qwen.Client
+	TranslateClient *translate.Client
 }
 
 func (h *SearchHandler) Ingest(c echo.Context) error {
@@ -81,16 +83,35 @@ func (h *SearchHandler) Search(c echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized: tenant_id missing"})
 	}
 
+	// 0. Translate query to English using Google Translate if available
+	queryForAnalysis := req.Query
+	detectedLanguage := "English"
+	if h.TranslateClient != nil {
+		translated, lang, err := h.TranslateClient.TranslateToEnglish(c.Request().Context(), req.Query)
+		if err != nil {
+			fmt.Printf("DEBUG: Google Translate failed: %v. Using original query.\n", err)
+		} else {
+			fmt.Printf("DEBUG: Google Translate: '%s' (%s) -> '%s'\n", req.Query, lang, translated)
+			queryForAnalysis = translated
+			detectedLanguage = lang
+		}
+	}
+
 	// 1. Analyze user intent
-	analysis, err := h.QwenClient.AnalyzeIntent(req.Query)
+	analysis, err := h.QwenClient.AnalyzeIntent(queryForAnalysis)
 	if err != nil {
 		fmt.Printf("DEBUG: Intent Analysis failed: %v. Falling back to simple vector search.\n", err)
 		analysis = &qwen.IntentAnalysis{
-			SemanticQuery: req.Query,
+			SemanticQuery: queryForAnalysis,
 			SQLFilters:    "",
+			Language:      detectedLanguage,
 		}
 	}
-	fmt.Printf("DEBUG: Intent Analysis: SemanticQuery='%s', SQLFilters='%s', Category='%s'\n", analysis.SemanticQuery, analysis.SQLFilters, analysis.Category)
+	// override detected language if Google Translate was used and was more specific
+	if analysis.Language == "" || analysis.Language == "English" {
+		analysis.Language = detectedLanguage
+	}
+	fmt.Printf("DEBUG: Intent Analysis: SemanticQuery='%s', SQLFilters='%s', Category='%s', Language='%s'\n", analysis.SemanticQuery, analysis.SQLFilters, analysis.Category, analysis.Language)
 
 	// 2. Get embedding for the semantic query
 	queryEmbedding, err := h.QwenClient.GetEmbedding(analysis.SemanticQuery)
@@ -123,16 +144,17 @@ func (h *SearchHandler) Search(c echo.Context) error {
 		contextText += fmt.Sprintf("--- PRODUCT %d ---\nContent: %s\nMetadata: %s\n", relevantCount, res.Content, string(res.Metadata))
 	}
 
-	// 4. Get response from Qwen-mt-lite with extreme relevance check
-	systemPrompt := `You are an expert product support assistant.
+	// 4. Get response from Qwen with extreme relevance check and language adherence
+	systemPrompt := fmt.Sprintf(`You are an expert product support assistant.
 Your goal is to answer the user's question based ONLY on the provided context.
+CRITICAL: You MUST respond in %s language.
 
 INSTRUCTIONS:
-1. If the context contains products that answer the user's question, provide a helpful and detailed response.
+1. If the context contains products that answer the user's question, provide a helpful and detailed response in %s.
 2. Mention specific details from the Metadata (price, brand, specs, etc.) when relevant.
-3. If NO products are listed in the context, or if the context only contains "NO RELEVANT PRODUCTS FOUND", you MUST say: "I'm sorry, I couldn't find any [item requested] in our catalog."
+3. If NO products are listed in the context, or if the context only contains "NO RELEVANT PRODUCTS FOUND", you MUST say in %s: "I'm sorry, I couldn't find any [item requested] in our catalog."
 4. DO NOT use your internal knowledge about products. Stick to the provided Context.
-5. If multiple products are relevant, summarize them briefly.`
+5. If multiple products are relevant, summarize them briefly.`, analysis.Language, analysis.Language, analysis.Language)
 
 	if relevantCount == 0 {
 		contextText = "NO RELEVANT PRODUCTS FOUND."

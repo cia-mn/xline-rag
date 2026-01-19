@@ -6,6 +6,7 @@ import (
 	"x-line-search-api/internal/db"
 	"x-line-search-api/internal/handlers"
 	"x-line-search-api/internal/qwen"
+	"x-line-search-api/internal/translate"
 
 	customMiddleware "x-line-search-api/internal/middleware"
 
@@ -27,6 +28,14 @@ func main() {
 	// Initialize Qwen Client
 	qwenClient := qwen.NewClient()
 
+	// Initialize Translate Client
+	translateClient, err := translate.NewClient()
+	if err != nil {
+		log.Printf("Warning: Google Translate Client not initialized: %v. Falling back to LLM-only translation.\n", err)
+	} else {
+		defer translateClient.Close()
+	}
+
 	// Initialize Echo
 	e := echo.New()
 
@@ -37,7 +46,8 @@ func main() {
 
 	// Handlers
 	searchHandler := &handlers.SearchHandler{
-		QwenClient: qwenClient,
+		QwenClient:      qwenClient,
+		TranslateClient: translateClient,
 	}
 
 	// Routes

@@ -19,6 +19,7 @@ type IntentAnalysis struct {
 	SemanticQuery string `json:"semantic_query"`
 	SQLFilters    string `json:"sql_filters"`
 	Category      string `json:"category"`
+	Language      string `json:"language"`
 }
 
 func NewClient() *Client {
@@ -168,23 +169,25 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 }
 
 func (c *Client) AnalyzeIntent(query string) (*IntentAnalysis, error) {
-	systemPrompt := `You are a search intent analyzer for a retail catalog. Your goal is to extract semantic search terms and PostgreSQL filters from a user query. 
+	systemPrompt := `You are a search intent analyzer for a retail catalog. Your goal is to extract semantic search terms and PostgreSQL filters from a user query in any language (especially English, Mongolian, and Chinese).
 The catalog stores metadata in a JSONB column named 'metadata'. 
 Common fields in 'metadata' include 'price' (numeric), 'brand' (text), 'category' (text), 'color' (text).
 
 Output strictly a JSON object with:
-- semantic_query: The core product/topic terms for vector search (e.g., "noise cancelling headphones").
+- semantic_query: The core product/topic terms for vector search. If the query is in Mongolian or Chinese, translate these terms to English to improve vector search across an English catalog, or keep them if they are common technical terms.
 - sql_filters: A valid PostgreSQL WHERE clause fragment using metadata->> and type casting. 
   Example: (metadata->>'price')::numeric < 2500
   Use empty string if no filters are needed.
-- category: A general category name.
+- category: A general category name in English.
+- language: The language of the user query (e.g., "English", "Mongolian", "Chinese").
 
-Rules:
-- If a numerical condition is mentioned (e.g. "under 2500", "price > 100", "less than 50"), you MUST extract it as a PostgreSQL filter like (metadata->>'price')::numeric < 2500.
-- If a specific brand or distinct attribute is explicitly in the query, add it to sql_filters.
+Rules for Extraction:
+- "200 доллараас үнэтэй" (Mongolian) -> (metadata->>'price')::numeric > 200
+- "价格低于500" (Chinese) -> (metadata->>'price')::numeric < 500
+- "headphones under $100" (English) -> (metadata->>'price')::numeric < 100
+- Extract brands and specific attributes regardless of language.
 - IMPORTANT: Use EMPTY string for sql_filters if NO specific constraints are explicitly mentioned.
-- NEVER assume a brand or category if it's not in the query.
-- Example Query: "phones less than 500" -> {"semantic_query": "phones", "sql_filters": "(metadata->>'price')::numeric < 500", "category": "electronics"}`
+- NEVER assume a brand or category if it's not in the query.`
 
 	userPrompt := fmt.Sprintf("Query: %s", query)
 
