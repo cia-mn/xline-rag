@@ -7,9 +7,11 @@ import (
 	"x-line-search-api/internal/handlers"
 	"x-line-search-api/internal/qwen"
 
+	customMiddleware "x-line-search-api/internal/middleware"
+
 	"github.com/joho/godotenv"
 	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	echoMiddleware "github.com/labstack/echo/v4/middleware"
 )
 
 func main() {
@@ -29,9 +31,9 @@ func main() {
 	e := echo.New()
 
 	// Middlewares
-	e.Use(middleware.Logger())
-	e.Use(middleware.Recover())
-	e.Use(middleware.CORS())
+	e.Use(echoMiddleware.Logger())
+	e.Use(echoMiddleware.Recover())
+	e.Use(echoMiddleware.CORS())
 
 	// Handlers
 	searchHandler := &handlers.SearchHandler{
@@ -40,6 +42,7 @@ func main() {
 
 	// Routes
 	v1 := e.Group("/v1")
+	v1.Use(customMiddleware.APIKeyAuth)
 	v1.POST("/ingest", searchHandler.Ingest)
 	v1.POST("/search", searchHandler.Search)
 

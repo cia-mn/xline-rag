@@ -106,11 +106,13 @@ type Message struct {
 
 type CompletionResponse struct {
 	Output struct {
-		Text string `json:"text"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
 	} `json:"output"`
 	RequestID string `json:"request_id"`
-	Code      string `json:"code"`
-	Message   string `json:"message"`
 }
 
 func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error) {
@@ -146,6 +148,9 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 	defer resp.Body.Close()
 
 	body, _ := ioutil.ReadAll(resp.Body)
+	fmt.Printf("DEBUG: Completion Response Status: %d\n", resp.StatusCode)
+	fmt.Printf("DEBUG: Completion Response Body: %s\n", string(body))
+
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("qwen completion error: %s", string(body))
 	}
@@ -155,5 +160,9 @@ func (c *Client) ChatCompletion(systemPrompt, userPrompt string) (string, error)
 		return "", err
 	}
 
-	return res.Output.Text, nil
+	if len(res.Output.Choices) == 0 {
+		return "", fmt.Errorf("no completion choices returned")
+	}
+
+	return res.Output.Choices[0].Message.Content, nil
 }

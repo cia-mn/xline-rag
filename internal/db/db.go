@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -44,19 +45,32 @@ func InitDB() {
 	_, err = DB.Exec(`
 		CREATE TABLE IF NOT EXISTS documents (
 			id SERIAL PRIMARY KEY,
+			tenant_id TEXT NOT NULL,
+			external_id TEXT NOT NULL,
 			content TEXT NOT NULL,
-			embedding vector(1024)
+			metadata JSONB DEFAULT '{}',
+			embedding vector(1024),
+			UNIQUE(tenant_id, external_id)
 		)
 	`)
 	if err != nil {
 		log.Fatal("Failed to create documents table:", err)
 	}
 
+	// Migrating existing table
+	_, err = DB.Exec("ALTER TABLE documents ADD COLUMN IF NOT EXISTS tenant_id TEXT DEFAULT 'default'")
+	_, err = DB.Exec("ALTER TABLE documents ADD COLUMN IF NOT EXISTS external_id TEXT")
+	_, err = DB.Exec("ALTER TABLE documents ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'")
+	// Ensure external_id has a value for old records if we want to add UNIQUE constraint
+	_, err = DB.Exec("UPDATE documents SET external_id = id::text WHERE external_id IS NULL")
+	_, err = DB.Exec("ALTER TABLE documents ALTER COLUMN tenant_id SET NOT NULL")
+	_, err = DB.Exec("ALTER TABLE documents ALTER COLUMN external_id SET NOT NULL")
+	_, err = DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_external ON documents(tenant_id, external_id)")
+
 	// Migrating existing table if dimensions mismatch
 	_, err = DB.Exec("ALTER TABLE documents ALTER COLUMN embedding TYPE vector(1024)")
 	if err != nil {
-		// If it fails, it might be because the column doesn't exist yet or already correct
-		fmt.Printf("Note: ALTER TABLE skipped or failed (likely already correct or first run): %v\n", err)
+		fmt.Printf("Note: ALTER TABLE for embedding failed: %v\n", err)
 	}
 }
 
@@ -64,19 +78,35 @@ func GetDB() *sql.DB {
 	return DB
 }
 
-// IngestDocument inserts a document and its embedding into the database
-func IngestDocument(content string, embedding []float32) error {
-	_, err := DB.Exec("INSERT INTO documents (content, embedding) VALUES ($1, $2)", content, pgvector.NewVector(embedding))
+// IngestDocument inserts or updates a document and its embedding (Upsert)
+func IngestDocument(tenantID, externalID, content string, metadata json.RawMessage, embedding []float32) error {
+	query := `
+		INSERT INTO documents (tenant_id, external_id, content, metadata, embedding)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (tenant_id, external_id) 
+		DO UPDATE SET 
+			content = EXCLUDED.content,
+			metadata = EXCLUDED.metadata,
+			embedding = EXCLUDED.embedding
+	`
+	_, err := DB.Exec(query, tenantID, externalID, content, metadata, pgvector.NewVector(embedding))
 	return err
 }
 
 type SearchResult struct {
-	Content string
+	Content  string          `json:"content"`
+	Metadata json.RawMessage `json:"metadata"`
+	Score    float64         `json:"score"`
 }
 
-// SearchDocuments performs a vector similarity search
-func SearchDocuments(queryEmbedding []float32, limit int) ([]SearchResult, error) {
-	rows, err := DB.Query("SELECT content FROM documents ORDER BY embedding <-> $1 LIMIT $2", pgvector.NewVector(queryEmbedding), limit)
+// SearchDocuments performs a vector similarity search filtered by tenant
+func SearchDocuments(tenantID string, queryEmbedding []float32, limit int) ([]SearchResult, error) {
+	rows, err := DB.Query(`
+		SELECT content, metadata, (embedding <=> $2) as score
+		FROM documents 
+		WHERE tenant_id = $1 
+		ORDER BY embedding <=> $2 
+		LIMIT $3`, tenantID, pgvector.NewVector(queryEmbedding), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +115,7 @@ func SearchDocuments(queryEmbedding []float32, limit int) ([]SearchResult, error
 	var results []SearchResult
 	for rows.Next() {
 		var res SearchResult
-		if err := rows.Scan(&res.Content); err != nil {
+		if err := rows.Scan(&res.Content, &res.Metadata, &res.Score); err != nil {
 			return nil, err
 		}
 		results = append(results, res)
